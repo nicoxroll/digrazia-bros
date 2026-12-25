@@ -187,12 +187,10 @@ export const ProductDetail: React.FC<{ onAddToCart: (p: Product) => void }> = ({
     setIsVisualizing(true);
     setError(null);
     try {
-      const furnitureB64 = await GeminiService.urlToBase64(product.image);
       const result = await GeminiService.visualizeInSpace(
         roomImage,
         product,
-        visualPrompt,
-        furnitureB64
+        visualPrompt
       );
       setVisualResult(result);
     } catch (err) {
