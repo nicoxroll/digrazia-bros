@@ -1,231 +1,91 @@
-import { GoogleGenAI } from "@google/genai";
+// El asistente contesta desde el servidor (carpeta api/): la clave de Gemini no
+// llega al navegador.
 import { DISABLE_GEMINI } from "../constants";
-import { ImageSize, Product } from "../types";
+import { Product } from "../types";
 
 interface Message {
   role: "user" | "assistant";
   content: string;
 }
 
+const MAX_TEXT = 4000;
+
+async function post(path: string, body: unknown): Promise<Response> {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`${path} failed (${res.status})`);
+  return res;
+}
+
+/** Achica una foto a 1600 px y la pasa a JPEG: así las dos entran en un pedido. */
+async function shrink(src: string): Promise<string> {
+  const img = new Image();
+  img.src = src.startsWith("data:") ? src : `data:image/jpeg;base64,${src}`;
+  await img.decode();
+  const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.naturalWidth * k);
+  canvas.height = Math.round(img.naturalHeight * k);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Could not get canvas context");
+  // Sin este fondo, lo transparente de un PNG sale negro.
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
+const toDataUrl = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
 export class GeminiService {
-  /**
-   * Checks if the API Key is provided in the environment.
-   */
-  static isConfigured(): boolean {
-    const apiKey = import.meta.env.VITE_API_KEY || (typeof process !== 'undefined' ? process.env.VITE_API_KEY : undefined);
-    return Boolean(apiKey && apiKey !== "" && apiKey !== "undefined");
-  }
-
-  private static getAI() {
-    const apiKey = import.meta.env.VITE_API_KEY || (typeof process !== 'undefined' ? process.env.VITE_API_KEY : undefined);
-    if (!apiKey) {
-      throw new Error("API_KEY_MISSING");
-    }
-    // @google/genai requires an object with apiKey property
-    return new GoogleGenAI({ apiKey });
-  }
-
-  private client: GoogleGenAI;
-
-  constructor() {
-    const apiKey = import.meta.env.VITE_API_KEY || (typeof process !== 'undefined' ? process.env.VITE_API_KEY : undefined);
-
-    if (!apiKey) {
-      console.warn("Gemini API Key is not configured");
-       // Handle missing key gracefully if needed, or let throw later
-    }
-    this.client = new GoogleGenAI(apiKey || "");
-  }
-
   /**
    * Chat with history context
    */
-  static async chat(history: Message[], useTestImages: boolean = false) {
+  static async chat(history: Message[]) {
     if (DISABLE_GEMINI) return { role: "assistant", content: "AI is disabled." };
-    if (!this.isConfigured()) return { role: "assistant", content: "API Key missing." };
 
-    try {
-      const ai = this.getAI();
-      const lastMessage = history[history.length - 1];
-
-      // Convert history to format for generateContent with contents array
-      const contents = history.slice(0, -1).map(msg => ({
+    const turns = history
+      .filter((msg) => msg.content.trim())
+      .map((msg) => ({
         role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }],
+        text: msg.content.slice(0, MAX_TEXT),
       }));
-
-      // Add the latest message
-      contents.push({
-        role: "user",
-        parts: [{ text: lastMessage.content }],
-      });
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: contents,
-        config: {
-          systemInstruction: "You are a helpful and quick assistant for Digrazia Brothers, a luxury furniture store. Keep answers concise and elegant. Use Markdown for formatting. If the user asks for design advice, be sophisticated.",
-        },
-      });
-      
-      return {
-        role: "assistant",
-        content: response.text,
-      };
-    } catch (error) {
-      console.error("Gemini Chat Error:", error);
-      throw error;
-    }
+    const prompt = turns.pop()?.text;
+    const { text } = await (await post("/api/chat", { prompt, history: turns.slice(-20) })).json();
+    return { role: "assistant", content: text as string };
   }
 
   /**
-   * Fast text responses using gemini-3-flash-preview.
+   * Studio image from a description
    */
-  static async quickChat(prompt: string) {
+  static async generateVisual(prompt: string) {
     if (DISABLE_GEMINI) return null;
-    try {
-      const ai = this.getAI();
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: {
-          systemInstruction:
-            "You are a helpful and quick assistant for Digrazia Brothers, a luxury furniture store. Keep answers concise and elegant. Use Markdown for formatting.",
-        },
-      });
-      return response.text;
-    } catch (error: any) {
-      if (error.message === "API_KEY_MISSING") return null;
-      throw error;
-    }
+    const res = await post("/api/visualize", { prompt: prompt.slice(0, 1000) });
+    return toDataUrl(await res.blob());
   }
 
   /**
-   * Advanced reasoning with thinking budget using gemini-3-pro-preview.
-   */
-  static async deepChat(prompt: string) {
-    if (DISABLE_GEMINI) return null;
-    try {
-      const ai = this.getAI();
-      const response = await ai.models.generateContent({
-        model: "gemini-3-pro-preview",
-        contents: prompt,
-        config: {
-          systemInstruction:
-            "You are an expert interior designer and furniture specialist for Digrazia Brothers. Provide deep insights, material details, and styling advice. Use your thinking capacity for complex design queries. Use Markdown for formatting.",
-          thinkingConfig: { thinkingBudget: 32768 },
-        },
-      });
-      return response.text;
-    } catch (error: any) {
-      if (error.message === "API_KEY_MISSING") return null;
-      throw error;
-    }
-  }
-
-  /**
-   * High-quality image generation using gemini-3-pro-image-preview.
-   */
-  static async generateVisual(prompt: string, size: ImageSize) {
-    if (DISABLE_GEMINI) return null;
-    if (!this.isConfigured()) return null;
-
-    if (
-      typeof window !== "undefined" &&
-      !(await (window as any).aistudio?.hasSelectedApiKey())
-    ) {
-      await (window as any).aistudio?.openSelectKey();
-    }
-
-    const ai = this.getAI();
-    const response = await ai.models.generateContent({
-      model: "gemini-3-pro-image-preview",
-      contents: {
-        parts: [
-          {
-            text: `Create a professional high-end furniture studio photo for Digrazia Brothers: ${prompt}`,
-          },
-        ],
-      },
-      config: {
-        imageConfig: {
-          aspectRatio: "1:1",
-          imageSize: size,
-        },
-      },
-    });
-
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
-      if (part.inlineData) {
-        return `data:image/png;base64,${part.inlineData.data}`;
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Helper to convert an image URL or Blob to Base64
-   */
-  static async urlToBase64(url: string): Promise<string> {
-    const response = await fetch(url);
-    const blob = await response.blob();
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        // Just return the raw base64 string without data prefix, 
-        // to be consistent with how we use it in visualizeInSpace for the furniture image
-        // BUT wait, visualizeInSpace was updated to handle roomImage with prefix.
-        // Let's make this return valid Base64 string only
-        const res = reader.result as string;
-        const base64 = res.includes(',') ? res.split(',')[1] : res;
-        resolve(base64);
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  /**
-   * Contextual image editing/placement using gemini-2.5-flash-image.
+   * Places the furniture in the photo of the room
    */
   static async visualizeInSpace(
-    roomImageBase64: string,
+    roomImage: string,
     product: Product,
     userPrompt: string,
-    furnitureImageBase64: string
   ) {
     if (DISABLE_GEMINI) return null;
-    if (!this.isConfigured()) return null;
-
-    const ai = this.getAI();
-    const response = await ai.models.generateContent({
-      model: "gemini-3-pro-image-preview",
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              data: roomImageBase64.replace(/^data:image\/\w+;base64,/, ""),
-              mimeType: "image/jpeg",
-            },
-          },
-          {
-            inlineData: {
-              data: furnitureImageBase64, // Already stripped of prefix in urlToBase64? No, urlToBase64 strips it.
-              mimeType: "image/jpeg",
-            },
-          },
-          {
-            text: `Image 1 is a photo of my room. Image 2 is the "${product.name}" furniture. Please realistically place the furniture from Image 2 into the room shown in Image 1. Maintain perspective, lighting, and shadow consistency. Additional instructions: ${userPrompt}`,
-          },
-        ],
-      },
+    const furniture = await toDataUrl(await (await fetch(product.image)).blob());
+    const [room, item] = await Promise.all([shrink(roomImage), shrink(furniture)]);
+    const res = await post("/api/visualize", {
+      room,
+      product: item,
+      name: product.name.slice(0, 200),
+      prompt: userPrompt.slice(0, 1000),
     });
-
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
-      if (part.inlineData) {
-        return `data:image/png;base64,${part.inlineData.data}`;
-      }
-    }
-    return null;
+    return toDataUrl(await res.blob());
   }
 }

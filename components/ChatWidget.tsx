@@ -160,7 +160,7 @@ export const ChatWidget: React.FC = () => {
         );
 
       if (isImageRequest && config.ai_simulation_enabled) {
-        const imageBase64 = await GeminiService.generateVisual(input, "1K");
+        const imageBase64 = await GeminiService.generateVisual(input);
         if (imageBase64) {
           const botMessage: Message = {
             role: "assistant",
@@ -182,10 +182,7 @@ export const ChatWidget: React.FC = () => {
       }
 
       // Use the new chat method with history support
-      const response = await GeminiService.chat(
-        [...messages, userMessage],
-        config.use_test_images
-      );
+      const response = await GeminiService.chat([...messages, userMessage]);
 
       // Fallback if API key is not present or other error
       if (!response || !response.content) {
