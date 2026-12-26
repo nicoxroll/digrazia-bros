@@ -42,7 +42,7 @@ export async function POST(request) {
   if (!ask) return fail(400, "Faltan datos para la imagen.");
 
   try {
-    const { candidates } = await gemini.models.generateContent({ model: "gemini-3-pro-image-preview", ...ask });
+    const { candidates } = await gemini.models.generateContent({ model: "gemini-3-pro-image", ...ask });
     const made = candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
     if (!made) return fail(502, "No se pudo generar la imagen.");
     return new Response(Buffer.from(made.data, "base64"), { headers: { "Content-Type": made.mimeType || "image/png" } });
